@@ -1,0 +1,5 @@
+kode_barang,nama_barang,kategori,satuan,lokasi_rak,stok_sistem,aktif
+BRG-001,Baut M8,Fastener,pcs,A-01,150,true
+BRG-002,Mur M8,Fastener,pcs,A-02,120,true
+BRG-003,Kabel NYA 1.5 mm,Electrical,meter,B-01,75.5,true
+BRG-004,Contoh Barang Nonaktif,Umum,pcs,C-01,0,false
