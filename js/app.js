@@ -83,7 +83,6 @@ $("commitImport").onclick = async () => {
         );
 
         await loadItems();
-        await dashboard();
 
     } catch (error) {
         console.error("IMPORT ERROR:", error);
