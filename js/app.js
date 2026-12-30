@@ -26,7 +26,74 @@ $("saveBatch").onclick=saveCounts;
 $("finalize").onclick=async()=>{if(!currentSession)return say("opMsg","Pilih sesi.");if(!confirm("Finalisasi sesi dan ubah stok sistem sesuai qty fisik yang tersimpan? Tindakan ini tidak dapat dibatalkan dari aplikasi."))return;let {error}=await supabase.rpc("finalisasi_opname",{p_sesi_id:currentSession.id});if(error)return say("opMsg",err(error));say("opMsg","Sesi berhasil difinalisasi dan stok disesuaikan.");await loadItems();await loadSessions();$("sessionSelect").value=currentSession.id;$("sessionSelect").dispatchEvent(new Event("change"));};
 $("template").onclick=()=>{let ws=XLSX.utils.aoa_to_sheet([["kode_barang","nama_barang","kategori","satuan","lokasi_rak","stok_sistem","aktif"],["BRG-001","Contoh Barang","Umum","pcs","A-01",10,true]]);let wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Barang");XLSX.writeFile(wb,"template_barang_gudang.xlsx");};
 $("importFile").onchange=async e=>{let f=e.target.files[0];if(!f)return;try{let buf=await f.arrayBuffer(),wb=XLSX.read(buf,{type:"array"}),rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:""});let seen=new Set();preview=rows.map((r,i)=>{let code=String(r.kode_barang??"").trim(),name=String(r.nama_barang??"").trim(),qty=r.stok_sistem,problems=[];if(!code)problems.push("kode_barang kosong");if(!name)problems.push("nama_barang kosong");if(seen.has(code)&&code)problems.push("kode duplikat dalam file");seen.add(code);if(qty===""||qty===null||qty===undefined||!Number.isFinite(Number(qty))||Number(qty)<0)problems.push("stok_sistem harus angka ≥ 0");return {line:i+2,row:{kode_barang:code,nama_barang:name,kategori:String(r.kategori||"").trim()||null,satuan:String(r.satuan||"").trim()||null,lokasi_rak:String(r.lokasi_rak||"").trim()||null,stok_sistem:Number(qty),aktif:r.aktif===""?true:!["false","0","tidak"].includes(String(r.aktif).toLowerCase())},problem:problems.join("; ")}});let good=preview.filter(x=>!x.problem).length;say("importSummary",`Total ${preview.length} baris · Valid ${good} · Gagal ${preview.length-good}`);$("previewRows").innerHTML=preview.map(x=>`<tr><td>${x.line}</td><td>${esc(x.row.kode_barang)}</td><td>${esc(x.row.nama_barang)}</td><td>${esc(x.row.stok_sistem)}</td><td>${x.problem?"GAGAL":"VALID"}</td><td>${esc(x.problem||"Siap disimpan")}</td></tr>`).join("");$("commitImport").disabled=!good;}catch(ex){say("importSummary","Gagal membaca file: "+err(ex));}};
-$("commitImport").onclick=async()=>{let good=preview.filter(x=>!x.problem),bad=preview.length-good.length;if(!good.length)return;let {error}=await supabase.from("barang").upsert(good.map(x=>x.row),{onConflict:"kode_barang"});if(error)return say("importSummary","Gagal menyimpan: "+err(error));let {error:logErr}=await supabase.from("log_impor").insert({nama_file:$("importFile").files[0]?.name||"file",total_baris:preview.length,baris_valid:good.length,baris_gagal:bad});say("importSummary",logErr?`Barang tersimpan, tetapi log gagal: ${err(logErr)}`:`Impor selesai. Valid ${good.length}, gagal ${bad}.`);await loadItems();$("commitImport").disabled=true;};
-async function dashboard(){let {count:b}=await supabase.from("barang").select("*",{count:"exact",head:true});let {count:s}=await supabase.from("sesi_opname").select("*",{count:"exact",head:true});let {count:m}=await supabase.from("mutasi_stok").select("*",{count:"exact",head:true});$("stats").innerHTML=[["Total barang",b||0],["Sesi opname",s||0],["Mutasi stok",m||0],["Akun",user.email]].map(([a,v])=>`<div class="bg-slate-50 rounded-xl p-3"><div class="text-xs text-slate-500">${a}</div><b>${v}</b></div>`).join("");}
-$("export").onclick=async()=>{let from=$("dateFrom").value,to=$("dateTo").value,cat=$("reportCategory").value.trim().toLowerCase(),status=$("reportStatus").value;let [sr,dr,mr]=await Promise.all([supabase.from("sesi_opname").select("*").order("tanggal_sesi"),supabase.from("detail_opname").select("*"),supabase.from("mutasi_stok").select("*").order("created_at")]);for(let r of [sr,dr,mr])if(r.error)return alert(err(r.error));let inRange=d=>(!from||d>=from)&&(!to||d<=to);let ss=sr.data.filter(s=>inRange(s.tanggal_sesi));let ds=dr.data.filter(d=>ss.some(s=>s.id===d.sesi_id)).filter(d=>(!status||d.status_item===status)&&(!cat||items.some(i=>i.kode_barang===d.kode_barang&&String(i.kategori||"").toLowerCase().includes(cat))));let ms=mr.data.filter(m=>inRange(m.created_at.slice(0,10)));const pkey=date=>{let d=new Date(date+"T00:00:00");if($("period").value==="day")return date;if($("period").value==="month")return date.slice(0,7);if($("period").value==="year")return date.slice(0,4);let day=(d.getDay()+6)%7;d.setDate(d.getDate()-day);return d.toISOString().slice(0,10)+" (awal minggu)";};let grouped={};ss.forEach(s=>{let k=pkey(s.tanggal_sesi);grouped[k]??={periode:k,jumlah_sesi:0,sesi_selesai:0,jumlah_detail:0,total_lebih:0,total_kurang:0,selisih_bersih:0};grouped[k].jumlah_sesi++;if(s.status==="SELESAI")grouped[k].sesi_selesai++;});ds.filter(d=>ss.some(s=>s.id===d.sesi_id)).forEach(d=>{let ses=ss.find(s=>s.id===d.sesi_id),g=grouped[pkey(ses.tanggal_sesi)];if(!g)return;g.jumlah_detail++;if(Number(d.selisih)>0)g.total_lebih+=Number(d.selisih);if(Number(d.selisih)<0)g.total_kurang+=Math.abs(Number(d.selisih));g.selisih_bersih+=Number(d.selisih)||0;});let summary=Object.values(grouped).sort((a,b)=>a.periode.localeCompare(b.periode));let detail=ds.map(d=>{let i=items.find(x=>x.kode_barang===d.kode_barang)||{};return {kode_sesi:ss.find(s=>s.id===d.sesi_id)?.kode_sesi,kode_barang:d.kode_barang,nama_barang:i.nama_barang,kategori:i.kategori,lokasi_rak:i.lokasi_rak,qty_sistem:d.qty_sistem,qty_fisik:d.qty_fisik,selisih:d.selisih,status:d.status_item}});let wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(summary),"Ringkasan Sesi");XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(detail),"Detail Selisih");XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(ms.data),"Log Mutasi");XLSX.writeFile(wb,`laporan_stock_opname_${$("period").value}_${new Date().toISOString().slice(0,10)}.xlsx`);};
-check().catch(e=>alert(err(e)));
+$("commitImport").onclick = async () => {
+    const good = preview.filter(x => !x.problem);
+    const bad = preview.length - good.length;
+
+    if (!user?.id) {
+        say("importSummary", "Silakan login ulang.");
+        return;
+    }
+
+    if (!good.length) {
+        say("importSummary", "Tidak ada data valid untuk disimpan.");
+        return;
+    }
+
+    $("commitImport").disabled = true;
+    say("importSummary", "Sedang menyimpan data ke Supabase...");
+
+    try {
+        // Tambahkan identitas akun pada setiap barang
+        const payload = good.map(x => ({
+            ...x.row,
+            user_id: user.id
+        }));
+
+        // Simpan master barang
+        const { data, error } = await supabase
+            .from("barang")
+            .upsert(payload, {
+                onConflict: "user_id,kode_barang"
+            })
+            .select("id");
+
+        if (error) throw error;
+
+        // Catat riwayat impor
+        const { error: logError } = await supabase
+            .from("log_impor")
+            .insert({
+                user_id: user.id,
+                nama_file: $("importFile").files[0]?.name || "file",
+                total_baris: preview.length,
+                baris_valid: good.length,
+                baris_gagal: bad
+            });
+
+        if (logError) {
+            console.error("Log impor gagal:", logError);
+        }
+
+        say(
+            "importSummary",
+            `Berhasil menyimpan ${data.length} barang. ` +
+            `Baris gagal: ${bad}. ` +
+            (logError ? "Catatan log impor gagal disimpan." : "Log impor berhasil.")
+        );
+
+        await loadItems();
+        await dashboard();
+
+    } catch (error) {
+        console.error("IMPORT ERROR:", error);
+
+        say(
+            "importSummary",
+            "Gagal menyimpan: " + error.message
+        );
+
+    } finally {
+        $("commitImport").disabled = false;
+    }
+};
